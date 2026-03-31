@@ -1,0 +1,40 @@
+# Tests (project-level only)
+/server/__tests__/
+*.test.js
+*.test.ts
+*.spec.js
+*.spec.ts
+
+# Dev/build config (project root only)
+/.git/
+/.gitignore
+/.gitattributes
+/.claude/
+/.env
+/.env.example
+/Dockerfile
+/jest.config.js
+/tsconfig.json
+/smithery.yaml
+/README.md
+/CHANGES.md
+
+# Old source directories at project root (no longer used)
+/src/
+/docs/
+/scripts/
+
+# Build artifacts
+*.mcpb
+
+# Dev dependencies (not needed at runtime)
+node_modules/@types/
+node_modules/jest*/
+node_modules/ts-jest/
+node_modules/@jest/
+node_modules/babel-jest/
+node_modules/@babel/
+node_modules/babel-*/
+node_modules/pretty-format/
+node_modules/istanbul-*/
+node_modules/jest-*/

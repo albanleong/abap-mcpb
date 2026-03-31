@@ -1,0 +1,243 @@
+"use strict";
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.RunHandlers = void 0;
+const types_js_1 = require("@modelcontextprotocol/sdk/types.js");
+const BaseHandler_js_1 = require("./BaseHandler.js");
+const abap_adt_api_1 = require("abap-adt-api");
+const errors_js_1 = require("../lib/errors.js");
+class RunHandlers extends BaseHandler_js_1.BaseHandler {
+    getTools() {
+        return [
+            {
+                name: 'abap_run',
+                description: 'Create a temporary ABAP class in $TMP, run it via IF_OO_ADT_CLASSRUN, capture output, then delete it. ' +
+                    'This is the standard pattern for querying live SAP data or executing one-off ABAP logic. ' +
+                    'Provide only the body of the run method — the class wrapper is generated automatically. ' +
+                    'Use out->write() to produce output. ' +
+                    'IMPORTANT: Declare variables with DATA before SELECT. ' +
+                    'Use "SELECT * FROM table INTO TABLE lt WHERE ..." (old-style, no inline @DATA) — ' +
+                    'inline declarations with UP TO N ROWS do not work inside this method. ' +
+                    'To limit rows, use "DELETE lt FROM N." after the SELECT. ' +
+                    'If the class name already exists from a previous failed run, pass a different className.',
+                inputSchema: {
+                    type: 'object',
+                    properties: {
+                        methodBody: {
+                            type: 'string',
+                            description: 'ABAP code to execute. Use out->write() for output. Also accepted as "code".'
+                        },
+                        className: {
+                            type: 'string',
+                            description: 'Optional class name for the temp class (default: ZCL_TMP_ADT_RUN). Must start with Z. Will be deleted after run. Change this if you get "already exists" errors from a prior failed run.'
+                        },
+                        interfaceMethod: {
+                            type: 'string',
+                            description: 'Override the detected interface method: "run" (S/4HANA ≤2023) or "main" (S/4HANA 2024+). Auto-detected from the system by default — only set this if auto-detection fails.'
+                        },
+                        keepClass: {
+                            type: 'boolean',
+                            description: 'If true, skip deletion of the temp class after run. Useful for debugging — lets you inspect the generated source via abap_get_source. Default: false.'
+                        }
+                    },
+                    required: ['methodBody']
+                }
+            }
+        ];
+    }
+    handle(toolName, args) {
+        return __awaiter(this, void 0, void 0, function* () {
+            switch (toolName) {
+                case 'abap_run': return this.handleRun(args);
+                default: throw new types_js_1.McpError(types_js_1.ErrorCode.MethodNotFound, `Unknown tool: ${toolName}`);
+            }
+        });
+    }
+    buildClassSource(className, methodBody, methodName) {
+        const body = methodBody || '';
+        const indented = body.split('\n').map(line => `    ${line}`).join('\n');
+        return `CLASS ${className} DEFINITION
+  PUBLIC
+  FINAL
+  CREATE PUBLIC.
+
+  PUBLIC SECTION.
+    INTERFACES if_oo_adt_classrun.
+  PROTECTED SECTION.
+  PRIVATE SECTION.
+ENDCLASS.
+
+CLASS ${className} IMPLEMENTATION.
+
+  METHOD if_oo_adt_classrun~${methodName}.
+${indented}
+  ENDMETHOD.
+
+ENDCLASS.`;
+    }
+    handleRun(args) {
+        return __awaiter(this, void 0, void 0, function* () {
+            var _a, _b, _c;
+            // Accept 'code' as an alias for 'methodBody'
+            if (args.code && !args.methodBody)
+                args.methodBody = args.code;
+            if (!args.methodBody) {
+                this.fail('abap_run: methodBody is required — provide the ABAP code to run as the methodBody parameter.');
+            }
+            const className = (args.className || 'ZCL_TMP_ADT_RUN').toUpperCase();
+            const classUrl = `/sap/bc/adt/oo/classes/${className.toLowerCase()}`;
+            const sourceUrl = `${classUrl}/source/main`;
+            let methodName = 'run';
+            let classCreated = false;
+            let lockHandle = null;
+            try {
+                // Ensure stateful session — must be established before auto-detecting the interface method,
+                // otherwise getObjectSource may fail silently and fall back to 'run' (wrong on 2024+ systems).
+                this.adtclient.stateful = abap_adt_api_1.session_types.stateful;
+                yield this.adtclient.login();
+                // Auto-detect the correct interface method for this system by reading IF_OO_ADT_CLASSRUN.
+                // Older systems (≤2023) use ~run; newer systems (2024+) use ~main.
+                // Explicit interfaceMethod param overrides detection.
+                if (args.interfaceMethod) {
+                    methodName = args.interfaceMethod.toLowerCase();
+                }
+                else {
+                    try {
+                        const ifSource = yield this.adtclient.getObjectSource('/sap/bc/adt/oo/interfaces/if_oo_adt_classrun/source/main');
+                        methodName = ifSource.toLowerCase().includes('main') ? 'main' : 'run';
+                    }
+                    catch (_) {
+                        methodName = 'run'; // safe default if interface source unreadable
+                    }
+                }
+                // Create temp class in $TMP — if it already exists (leftover from failed run), offer to clean up
+                try {
+                    yield this.adtclient.createObject('CLAS/OC', className, '$TMP', 'Temporary ADT runner class', '/sap/bc/adt/packages/%24tmp', undefined, undefined);
+                }
+                catch (createErr) {
+                    const msg = ((createErr === null || createErr === void 0 ? void 0 : createErr.message) || '').toLowerCase();
+                    if (msg.includes('already exists') || msg.includes('exists already')) {
+                        const deleteIt = yield this.confirmWithUser(`Class ${className} already exists (leftover from a previous failed run). Delete it and retry?`, { className });
+                        if (deleteIt) {
+                            try {
+                                const delLock = yield this.adtclient.lock(classUrl);
+                                yield this.adtclient.deleteObject(classUrl, delLock.LOCK_HANDLE);
+                            }
+                            catch (_) { }
+                            // Retry creation
+                            yield this.adtclient.createObject('CLAS/OC', className, '$TMP', 'Temporary ADT runner class', '/sap/bc/adt/packages/%24tmp', undefined, undefined);
+                        }
+                        else {
+                            this.fail(`abap_run: ${className} already exists. Pass a different className (e.g. className="ZCL_TMP_RUN2").`);
+                        }
+                    }
+                    else {
+                        throw createErr;
+                    }
+                }
+                classCreated = true;
+                // Lock → write source → unlock
+                const lockResult = yield this.adtclient.lock(classUrl);
+                lockHandle = lockResult.LOCK_HANDLE;
+                const source = this.buildClassSource(className, args.methodBody, methodName);
+                yield this.adtclient.setObjectSource(sourceUrl, source, lockHandle);
+                yield this.adtclient.unLock(classUrl, lockHandle);
+                lockHandle = null;
+                // Activate — if it fails because the method name is wrong for this release, surface a clear hint
+                const activationResult = yield this.adtclient.activate(className, classUrl);
+                // Surface the raw activation result so callers can diagnose unexpected shapes (e.g. release differences)
+                const activationSucceeded = (activationResult === null || activationResult === void 0 ? void 0 : activationResult.success) === true;
+                if (!activationSucceeded) {
+                    const messages = ((activationResult === null || activationResult === void 0 ? void 0 : activationResult.messages) || [])
+                        .map((m) => m.shortText || m.objDescr)
+                        .filter(Boolean)
+                        .join('; ');
+                    const lower = messages.toLowerCase();
+                    const isWrongMethod = lower.includes('main') || lower.includes('run');
+                    const isPipeError = lower.includes('unmasked') || lower.includes('string template');
+                    const altMethod = methodName === 'run' ? 'main' : 'run';
+                    let hint = '';
+                    if (isPipeError) {
+                        hint = ' Pipe characters (|) are ABAP string template delimiters. Escape literal pipes with \\| or use CONCATENATE instead.';
+                    }
+                    else if (isWrongMethod) {
+                        hint = ` Try passing interfaceMethod="${altMethod}" — this system may use if_oo_adt_classrun~${altMethod}.`;
+                    }
+                    throw new Error(`Activation failed: ${messages || 'no error messages returned'}${hint} ` +
+                        `[raw activationResult: ${JSON.stringify(activationResult)}]`);
+                }
+                // End the stateful session before classrun — on some systems (e.g. D25/759), activation is only
+                // fully committed once the session closes. classrun on an in-session activation sees "not implemented".
+                yield this.adtclient.logout();
+                // Re-login stateless to get a fresh CSRF token for the classrun POST.
+                this.adtclient.stateful = abap_adt_api_1.session_types.stateless;
+                yield this.adtclient.login();
+                // Call classrun via the underlying HTTP client directly so we can set Accept: text/plain.
+                // The library's runClass() sends no Accept header, which causes silent failures on some releases.
+                const h = this.adtclient.h;
+                let output;
+                try {
+                    const response = yield h.request(`/sap/bc/adt/oo/classrun/${className.toUpperCase()}`, { method: 'POST', headers: { Accept: 'text/plain' } });
+                    output = (_b = (_a = response.body) !== null && _a !== void 0 ? _a : response.data) !== null && _b !== void 0 ? _b : '';
+                }
+                catch (runError) {
+                    const msg = (runError === null || runError === void 0 ? void 0 : runError.message) || '';
+                    const status = (_c = runError === null || runError === void 0 ? void 0 : runError.response) === null || _c === void 0 ? void 0 : _c.status;
+                    if (status === 500 || msg.includes('500')) {
+                        throw new Error(`classrun endpoint returned 500. Possible causes: ` +
+                            `(1) IF_OO_ADT_CLASSRUN is not available on this system release, ` +
+                            `(2) the ABAP code has a runtime error — check abap_get_dump for a ST22 entry.`);
+                    }
+                    throw new Error(`classrun failed: ${msg}`);
+                }
+                // SAP sometimes returns HTTP 200 with an error string in the body (e.g. "Error: Class does not implement ~main").
+                // Detect this and surface it as a real error rather than silently returning garbage output.
+                const outputStr = typeof output === 'string' ? output : JSON.stringify(output !== null && output !== void 0 ? output : '');
+                if (outputStr.startsWith('Error:') || outputStr.startsWith('Exception:')) {
+                    const altMethod = methodName === 'run' ? 'main' : 'run';
+                    const isMethodError = outputStr.toLowerCase().includes('does not implement') ||
+                        outputStr.toLowerCase().includes(`~${methodName}`);
+                    const hint = isMethodError
+                        ? ` Try passing interfaceMethod="${altMethod}" — this system may use if_oo_adt_classrun~${altMethod}.`
+                        : '';
+                    throw new Error(`classrun returned error in body (HTTP 200): ${outputStr}${hint}`);
+                }
+                return this.success({ output, className });
+            }
+            catch (error) {
+                if (lockHandle) {
+                    try {
+                        yield this.adtclient.unLock(classUrl, lockHandle);
+                    }
+                    catch (_) { }
+                }
+                this.fail((0, errors_js_1.formatError)('abap_run', error));
+            }
+            finally {
+                // Delete the temp class unless keepClass=true was requested.
+                // Re-login first — the session may be in a bad state after an error.
+                if (classCreated && !args.keepClass) {
+                    try {
+                        this.adtclient.stateful = abap_adt_api_1.session_types.stateful;
+                        yield this.adtclient.login();
+                        const deleteLock = yield this.adtclient.lock(classUrl);
+                        yield this.adtclient.deleteObject(classUrl, deleteLock.LOCK_HANDLE);
+                    }
+                    catch (_) {
+                        // Best-effort — if cleanup fails, the class stays in $TMP.
+                        // Inspect it with abap_get_source(name=className, type=CLAS) or pass a different className on retry.
+                    }
+                }
+            }
+        });
+    }
+}
+exports.RunHandlers = RunHandlers;

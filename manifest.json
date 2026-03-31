@@ -1,0 +1,121 @@
+{
+  "manifest_version": "0.2",
+  "name": "abap-mcpb",
+  "display_name": "ABAP MCPB",
+  "version": "1.0.0",
+  "description": "AI-assisted SAP ABAP development via ADT API. Read, write, test, and deploy ABAP code without touching SAP GUI.",
+  "long_description": "Connect Claude to your SAP system via the ABAP Development Tools (ADT) API. This extension provides 25 tools covering the full ABAP development lifecycle: read and write source code for classes, programs, function modules, CDS views, and more. Execute ABAP code, run SQL queries, manage transports, perform syntax checks and ATC quality checks, and access system diagnostics — all without leaving Claude Desktop.\n\nSupports S/4HANA and NetWeaver ABAP systems. Requires SAP user credentials with ADT API access.",
+  "author": {
+    "name": "@albanleong",
+    "url": "https://github.com/albanleong"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/albanleong/abap-mcpb.git"
+  },
+  "homepage": "https://github.com/albanleong/abap-mcpb",
+  "documentation": "https://github.com/albanleong/abap-mcpb#readme",
+  "support": "https://github.com/albanleong/abap-mcpb/issues",
+  "icon": "abap-mcpb-icon.png",
+  "server": {
+    "type": "node",
+    "entry_point": "server/index.js",
+    "mcp_config": {
+      "command": "node",
+      "args": [
+        "${__dirname}/server/index.js"
+      ],
+      "env": {
+        "SAP_URL": "${user_config.SAP_URL}",
+        "SAP_USER": "${user_config.SAP_USER}",
+        "SAP_PASSWORD": "${user_config.SAP_PASSWORD}",
+        "SAP_CLIENT": "${user_config.SAP_CLIENT}",
+        "SAP_LANGUAGE": "${user_config.SAP_LANGUAGE}",
+        "NODE_TLS_REJECT_UNAUTHORIZED": "${user_config.NODE_TLS_REJECT_UNAUTHORIZED}"
+      }
+    }
+  },
+  "user_config": {
+    "SAP_URL": {
+      "type": "string",
+      "title": "SAP System URL",
+      "description": "Base URL of your SAP system (e.g., https://my-sap-server.com:44300)",
+      "required": true
+    },
+    "SAP_USER": {
+      "type": "string",
+      "title": "SAP Username",
+      "description": "Your SAP login username",
+      "required": true
+    },
+    "SAP_PASSWORD": {
+      "type": "string",
+      "title": "SAP Password",
+      "description": "Your SAP login password",
+      "required": true,
+      "sensitive": true
+    },
+    "SAP_CLIENT": {
+      "type": "string",
+      "title": "SAP Client",
+      "description": "SAP client number (e.g., 100)",
+      "required": false,
+      "default": "100"
+    },
+    "SAP_LANGUAGE": {
+      "type": "string",
+      "title": "SAP Language",
+      "description": "SAP logon language (e.g., EN, DE)",
+      "required": false,
+      "default": "EN"
+    },
+    "NODE_TLS_REJECT_UNAUTHORIZED": {
+      "type": "string",
+      "title": "Allow Self-Signed Certificates",
+      "description": "Set to 0 to allow self-signed SSL certificates (for SAP systems with custom certs). Leave empty for default SSL verification.",
+      "required": false
+    }
+  },
+  "tools": [
+    { "name": "abap_get_source", "description": "Get the ABAP source code for any object by name and type. No URL construction needed — just provide the object name and type. Supported types: BDEF, CLAS, DCLS, DDLS, DDLX, DEVC, DOMA, DTEL, ENHO, ENHS, FUGR, INTF, MSAG, PROG, SHLP, SQLT, SRVB, SRVD, TABL, TTYP, VIEW. For namespaced objects pass the raw name including slashes, e.g. /DSN/MY_CLASS." },
+    { "name": "abap_set_source", "description": "Write ABAP source code for an object. Handles lock, write, unlock automatically. For objects outside $TMP, provide a transport number. After writing source, call abap_activate to make it active." },
+    { "name": "abap_get_function_group", "description": "Get all source for a function group in one call: top include, all user includes (U01..UXX), and all function module sources. Returns a map of include/FM name to source." },
+    { "name": "abap_create", "description": "Create a new ABAP object. For temporary objects use package=$TMP. For permanent objects, provide both a named package and transport. After creation, write source with abap_set_source and activate with abap_activate." },
+    { "name": "abap_delete", "description": "Delete an ABAP object. Locks the object, deletes it, and the lock is released implicitly by the delete. For objects in a transport, provide the transport number." },
+    { "name": "abap_activate", "description": "Activate an ABAP object, making it the active version. Must be called after abap_set_source or abap_create. Returns success:true with empty messages if clean. For FUGR/FF: activation always targets the parent function group." },
+    { "name": "abap_search", "description": "Search for ABAP objects by name pattern. Supports wildcards (*). Returns object names, types, and ADT URLs." },
+    { "name": "abap_object_info", "description": "Get metadata for an ABAP object: package, transport layer, active/inactive status, upgrade flag, and structural information." },
+    { "name": "abap_run", "description": "Create a temporary ABAP class in $TMP, run it via IF_OO_ADT_CLASSRUN, capture output, then delete it. Standard pattern for querying live SAP data or executing one-off ABAP logic." },
+    { "name": "abap_query", "description": "Execute a SQL query against the SAP database via ADT. Use OpenSQL syntax (FROM clause, WHERE, ORDER BY)." },
+    { "name": "abap_table", "description": "Read contents of an ABAP table or CDS view. Supports an optional WHERE clause including LIKE, BETWEEN, and comparisons." },
+    { "name": "abap_syntax_check", "description": "Run a syntax check on an ABAP object. Returns errors and warnings. Supports all types including FUGR/FF (function modules)." },
+    { "name": "abap_atc_run", "description": "Run ABAP Test Cockpit (ATC) checks on an object. Returns findings grouped by severity (error, warning, info)." },
+    { "name": "abap_get_dump", "description": "Retrieve recent ABAP short dumps (ST22). Returns dump list with error text, program, and timestamp." },
+    { "name": "transport_create", "description": "Create a new transport request (Workbench transport). Returns the transport request number." },
+    { "name": "transport_assign", "description": "Assign an existing object to a transport request via no-op save. The source is not changed — only the transport linkage is created." },
+    { "name": "transport_release", "description": "Release a transport request. Automatically releases child tasks first, then the parent request. WARNING: Irreversible." },
+    { "name": "transport_list", "description": "List open transport requests for a user. Defaults to the current session user." },
+    { "name": "transport_info", "description": "Get the current transport assignment for an object." },
+    { "name": "transport_contents", "description": "List all objects on a transport request (E071). Returns the PGMID, object type, and object name for every entry." },
+    { "name": "login", "description": "Establish a stateful session with the SAP system. Most tools call this automatically — only needed explicitly before abap_run." },
+    { "name": "healthcheck", "description": "Verify connectivity to the SAP system. Returns system ID and login status." },
+    { "name": "raw_http", "description": "Execute a raw HTTP request to the SAP ADT API. Use for operations not covered by other tools (SITO objects, SICF paths, etc.)." },
+    { "name": "git_repos", "description": "List all gCTS repositories registered on this SAP system." },
+    { "name": "git_pull", "description": "Pull from a gCTS repository, importing commits into the SAP system." }
+  ],
+  "keywords": [
+    "sap",
+    "abap",
+    "adt",
+    "s4hana",
+    "development-tools"
+  ],
+  "license": "MIT",
+  "compatibility": {
+    "platforms": ["darwin", "win32"],
+    "runtimes": {
+      "node": ">=18.0.0"
+    }
+  },
+  "privacy_policies": []
+}
